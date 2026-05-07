@@ -36,6 +36,8 @@ pub struct TranscriptUpdate {
     pub audio_start_time: f64, // Seconds from recording start (e.g., 125.3)
     pub audio_end_time: f64,   // Seconds from recording start (e.g., 128.6)
     pub duration: f64,          // Segment duration in seconds (e.g., 3.3)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_id: Option<String>, // Live diarization label for System segments
 }
 
 // NOTE: get_transcript_history and get_recording_meeting_name functions
@@ -142,6 +144,19 @@ pub fn start_transcription_task<R: Runtime>(
 
                             let chunk_timestamp = chunk.timestamp;
                             let chunk_duration = chunk.data.len() as f64 / chunk.sample_rate as f64;
+                            let source_label = chunk.device_type.source_label().to_string();
+                            // Keep a copy of System-audio samples (already 16 kHz from
+                            // the VAD pipeline) for speaker embedding after we have a
+                            // sequence_id. Mic segments are always the local user.
+                            let diarization_samples = if matches!(
+                                chunk.device_type,
+                                crate::audio::recording_state::DeviceType::System
+                            ) && chunk.sample_rate == 16000
+                            {
+                                Some(chunk.data.clone())
+                            } else {
+                                None
+                            };
 
                             // Transcribe with provider-agnostic approach
                             match transcribe_chunk_with_provider(
@@ -196,6 +211,17 @@ pub fn start_transcription_task<R: Runtime>(
                                         let audio_start_time = chunk_timestamp; // Already in seconds from recording start
                                         let audio_end_time = chunk_timestamp + chunk_duration;
 
+                                        // Live diarization: embed System segment, get
+                                        // provisional speaker label, stash embedding
+                                        // for finalize-on-stop.
+                                        let speaker_id = diarization_samples.as_deref().and_then(|s| {
+                                            crate::diarization::state::process_segment(
+                                                s,
+                                                chunk_duration as f32,
+                                                sequence_id,
+                                            )
+                                        });
+
                                         // Save structured transcript segment to recording manager (only final results)
                                         // Save ALL segments (partial and final) to ensure complete JSON
                                         // Create structured segment with full timestamp data
@@ -208,7 +234,7 @@ pub fn start_transcription_task<R: Runtime>(
                                         let update = TranscriptUpdate {
                                             text: transcript,
                                             timestamp: format_current_timestamp(), // Wall-clock for reference
-                                            source: "Audio".to_string(),
+                                            source: source_label,
                                             sequence_id,
                                             chunk_start_time: chunk_timestamp, // Legacy compatibility
                                             is_partial,
@@ -217,6 +243,7 @@ pub fn start_transcription_task<R: Runtime>(
                                             audio_start_time,
                                             audio_end_time,
                                             duration: chunk_duration,
+                                            speaker_id,
                                         };
 
                                         if let Err(e) = app_clone.emit("transcript-update", &update)

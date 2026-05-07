@@ -20,6 +20,8 @@ pub struct RecordingPreferences {
     pub preferred_mic_device: Option<String>,
     #[serde(default)]
     pub preferred_system_device: Option<String>,
+    #[serde(default)]
+    pub noise_reduction: bool,
     #[cfg(target_os = "macos")]
     #[serde(default)]
     pub system_audio_backend: Option<String>,
@@ -33,6 +35,7 @@ impl Default for RecordingPreferences {
             file_format: "mp4".to_string(),
             preferred_mic_device: None,
             preferred_system_device: None,
+            noise_reduction: false,
             #[cfg(target_os = "macos")]
             system_audio_backend: Some("coreaudio".to_string()),
         }
@@ -128,9 +131,12 @@ pub async fn load_recording_preferences<R: Runtime>(
         RecordingPreferences::default()
     };
 
-    info!("Loaded recording preferences: save_folder={:?}, auto_save={}, format={}, mic={:?}, system={:?}",
+    info!("Loaded recording preferences: save_folder={:?}, auto_save={}, format={}, mic={:?}, system={:?}, noise_reduction={}",
           prefs.save_folder, prefs.auto_save, prefs.file_format,
-          prefs.preferred_mic_device, prefs.preferred_system_device);
+          prefs.preferred_mic_device, prefs.preferred_system_device, prefs.noise_reduction);
+
+    // Mirror persisted toggle into the runtime atomic so the pipeline picks it up.
+    crate::audio::ffmpeg_mixer::set_noise_reduction(prefs.noise_reduction);
     Ok(prefs)
 }
 
@@ -201,6 +207,26 @@ pub async fn set_recording_preferences<R: Runtime>(
 pub async fn get_default_recordings_folder_path() -> Result<String, String> {
     let path = get_default_recordings_folder();
     Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn set_noise_reduction<R: Runtime>(
+    app: AppHandle<R>,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::audio::ffmpeg_mixer::set_noise_reduction(enabled);
+    let mut prefs = load_recording_preferences(&app)
+        .await
+        .unwrap_or_default();
+    prefs.noise_reduction = enabled;
+    save_recording_preferences(&app, &prefs)
+        .await
+        .map_err(|e| format!("Failed to persist noise_reduction: {}", e))
+}
+
+#[tauri::command]
+pub fn get_noise_reduction() -> bool {
+    crate::audio::ffmpeg_mixer::is_noise_reduction_enabled()
 }
 
 #[tauri::command]

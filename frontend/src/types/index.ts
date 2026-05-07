@@ -8,6 +8,7 @@ export interface Transcript {
   id: string;
   text: string;
   timestamp: string; // Wall-clock time (e.g., "14:30:05")
+  source?: string; // "Mic" | "System"
   sequence_id?: number;
   chunk_start_time?: number; // Legacy field
   is_partial?: boolean;
@@ -16,6 +17,7 @@ export interface Transcript {
   audio_start_time?: number; // Seconds from recording start (e.g., 125.3)
   audio_end_time?: number;   // Seconds from recording start (e.g., 128.6)
   duration?: number;          // Segment duration in seconds (e.g., 3.3)
+  speaker_id?: string;        // Diarization label for System segments (e.g., "Speaker 1")
 }
 
 export interface TranscriptUpdate {
@@ -30,6 +32,7 @@ export interface TranscriptUpdate {
   audio_start_time: number; // Seconds from recording start
   audio_end_time: number;   // Seconds from recording start
   duration: number;          // Segment duration in seconds
+  speaker_id?: string;       // Diarization label for System segments
 }
 
 export interface Block {
@@ -107,4 +110,6 @@ export interface TranscriptSegmentData {
   endTime?: number; // audio_end_time in seconds
   text: string;
   confidence?: number;
+  source?: string; // "Mic" | "System"
+  speakerId?: string; // Diarization label for System segments
 }

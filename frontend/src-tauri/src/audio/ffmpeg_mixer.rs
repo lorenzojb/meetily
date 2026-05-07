@@ -15,9 +15,21 @@ use std::time::{Duration, Instant};
 use log::{debug, warn, info};
 
 use super::device_detection::InputDeviceKind;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Configuration flags for audio processing features
-pub const RNNOISE_APPLY_ENABLED: bool = false;  // Default: disabled (Whisper handles noise well)
+/// Runtime toggle for RNNoise microphone denoising. The processor is always
+/// instantiated; this gates whether it's applied per-chunk so the UI toggle
+/// works mid-recording.
+pub static RNNOISE_APPLY_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_noise_reduction(enabled: bool) {
+    RNNOISE_APPLY_ENABLED.store(enabled, Ordering::Relaxed);
+    info!("RNNoise mic denoising {}", if enabled { "ENABLED" } else { "DISABLED" });
+}
+
+pub fn is_noise_reduction_enabled() -> bool {
+    RNNOISE_APPLY_ENABLED.load(Ordering::Relaxed)
+}
 
 /// Timestamp for audio samples (reserved for future use)
 #[allow(dead_code)]

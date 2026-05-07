@@ -71,10 +71,9 @@ impl RecordingManager {
         // Set up transcription channel
         let (transcription_sender, transcription_receiver) = mpsc::unbounded_channel::<AudioChunk>();
 
-        // CRITICAL FIX: Create recording sender for pre-mixed audio from pipeline
-        // Pipeline will mix mic + system audio professionally and send to this channel
-        // Pass auto_save to control whether audio checkpoints are created
-        let recording_sender = self.recording_saver.start_accumulation(auto_save);
+        // Create recording senders for mixed + raw mic + raw system streams.
+        // Pass auto_save to control whether audio checkpoints are created.
+        let recording_senders = self.recording_saver.start_accumulation(auto_save);
 
         // Start recording state first
         self.state.start_recording()?;
@@ -111,7 +110,7 @@ impl RecordingManager {
             transcription_sender,
             0, // Ignored - using dynamic sizing internally
             48000, // 48kHz sample rate
-            Some(recording_sender), // CRITICAL: Pass recording sender to receive pre-mixed audio
+            Some(recording_senders),
             mic_name,
             mic_kind,
             sys_name,
@@ -437,6 +436,11 @@ impl RecordingManager {
     /// Add a structured transcript segment to be saved later
     pub fn add_transcript_segment(&self, segment: super::recording_saver::TranscriptSegment) {
         self.recording_saver.add_transcript_segment(segment);
+    }
+
+    /// Overwrite speaker_id for the given sequence_ids (post-stop diarization remap).
+    pub fn apply_speaker_remap(&self, remap: &std::collections::HashMap<u64, String>) {
+        self.recording_saver.apply_speaker_remap(remap);
     }
 
     /// Add a transcript chunk to be saved later (legacy method)

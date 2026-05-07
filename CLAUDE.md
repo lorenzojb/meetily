@@ -213,6 +213,45 @@ pub async fn load_model(&self, model_name: &str) -> Result<()> {
 - **Windows/Linux**: CUDA (NVIDIA), Vulkan (AMD/Intel), or CPU
 - Configure via Cargo features: `--features cuda`, `--features vulkan`
 
+### Meeting Transcript & Data Storage
+
+Transcripts are persisted in two places, and **they are not kept in sync after recording**:
+
+1. **Per-meeting folders on disk** (written once at recording time by [recording_saver.rs](frontend/src-tauri/src/audio/recording_saver.rs) → `write_transcripts_json`):
+   - **macOS**: `~/Movies/meetily-recordings/<Meeting YYYY-MM-DD_HH-MM-SS_...>/`
+   - Contents per folder: `transcripts.json` (segments, each tagged `source: "Mic" | "System"`), `audio.mp4`, `metadata.json` (devices, duration, sample rate, status).
+   - `metadata.json` has `"meeting_id": null` — there is **no foreign key** linking the folder to a DB row. The folder name is derived from the recording start timestamp and is **never renamed**.
+
+2. **SQLite database** (source of truth for the app UI; see `backend/app/db.py`):
+   - **macOS**: `~/Library/Application Support/com.meetily.ai/meeting_minutes.sqlite`
+   - **Windows**: `%APPDATA%\com.meetily.ai\meeting_minutes.sqlite`
+   - Tables: `meetings`, `transcripts`, `transcript_chunks`, `transcript_settings`, `meeting_notes`, `summary_processes`, `settings`, `licensing`, `_sqlx_migrations`.
+   - When a meeting is **renamed in the app**, only `meetings.title` is updated. The on-disk folder name and `metadata.json` keep the original auto-generated name.
+
+**How to find a meeting by its display name** (e.g. "Vibathlon plan"):
+```bash
+DB="$HOME/Library/Application Support/com.meetily.ai/meeting_minutes.sqlite"
+sqlite3 -header -column "$DB" "select id, title, created_at from meetings;"
+```
+Then match the `created_at` timestamp to the folder name under `~/Movies/meetily-recordings/` (folder names embed the recording start time, e.g. `Meeting 2026-05-07_12-14-20_...`). To search transcript text directly on disk:
+```bash
+grep -rli "search term" ~/Movies/meetily-recordings/*/transcripts.json
+```
+
+Other app data lives under `~/Library/Application Support/com.meetily.ai/` (macOS): `preferences.json`, `recording_preferences.json`, `analytics.json`, `onboarding-status.json`, `models/`.
+
+### Speaker Diarization (`src/diarization/`)
+
+System-audio segments get a `speaker_id` ("Speaker 1", "Speaker 2", …) via embedding + clustering. Model: NVIDIA TitaNet-L (ONNX, auto-downloaded to `models/diarization/`). Live recording uses greedy assignment; on stop, `state::finalize()` re-clusters with agglomerative clustering (`registry::cluster()`, stop_sim=0.80, min_share=0.08, ≥4-segment floor) and rewrites `transcripts.json`.
+
+**Quality caveat — do not over-rely on `speaker_id`:**
+- Works well on long meetings (≥30 System segments per speaker, distinct voices). On the validated set it correctly found 1/2/3 speakers across four real recordings.
+- Degrades on short recordings (<~25 segments total), similar-sounding voices (cross-centroid cosine routinely 0.65-0.77, not the textbook 0.3-0.5), and any chunk where two people talk inside one VAD segment (one label per chunk; the dominant voice wins).
+- Sub-2s fillers ("Um", "So") are backfilled to nearest centroid and are often mislabeled.
+- Treat `speaker_id` as a **best-effort grouping hint**, not ground truth. For anything load-bearing (summaries, attribution shown to users), prefer the hard `source: "Mic" | "System"` split and let an LLM disambiguate System-side speakers from content.
+
+Recordings now also save unmixed `audio_mic.mp4` and `audio_system.mp4` alongside the mixed `audio.mp4`; use the `audio_system.mp4` track for any offline re-diarization (the mixed track has mic ducking that confuses VAD).
+
 ## Critical Development Patterns
 
 ### 1. Audio Buffer Management

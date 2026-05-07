@@ -26,7 +26,16 @@ pub struct ContinuousVadProcessor {
     speech_start_sample: usize,
     // State tracking for smart logging
     last_logged_state: bool,
+    // Number of force-emitted slices for the current SpeechStart→SpeechEnd run.
+    // When >0, the eventual SpeechEnd's `samples` (which span the full run)
+    // are ignored in favour of `current_speech` (the un-emitted tail).
+    forced_emits_this_run: usize,
 }
+
+/// Hard cap on a single speech segment. The silero VAD has no max_speech_time,
+/// so continuous conversation can accumulate unbounded; we force-emit at this
+/// boundary so transcription/diarization see manageable chunks.
+const MAX_SPEECH_SAMPLES_16K: usize = 45 * 16_000;
 
 impl ContinuousVadProcessor {
     pub fn new(input_sample_rate: u32, redemption_time_ms: u32) -> Result<Self> {
@@ -48,7 +57,9 @@ impl ContinuousVadProcessor {
         // New: Use full redemption_time from pipeline (2000ms) to bridge natural pauses
         config.redemption_time = Duration::from_millis(redemption_time_ms as u64);
         config.pre_speech_pad = Duration::from_millis(300);   // Pre-speech padding for context
-        config.post_speech_pad = Duration::from_millis(400);  // Increased: more context at end
+        // post_speech_pad must not exceed redemption_time (silero-rs slices the
+        // pad out of the redemption window; overrun panics).
+        config.post_speech_pad = Duration::from_millis((redemption_time_ms as u64).min(400));
 
         // CRITICAL FIX: Increased min_speech_time to prevent tiny 40ms fragments
         // Previous: 100ms allowed too-short segments that Whisper rejects
@@ -79,6 +90,7 @@ impl ContinuousVadProcessor {
             speech_start_sample: 0,
             // Initialize state tracking
             last_logged_state: false,
+            forced_emits_this_run: 0,
         })
     }
 
@@ -210,12 +222,27 @@ impl ContinuousVadProcessor {
     }
 
     fn process_chunk(&mut self, chunk: &[f32]) -> Result<()> {
-        // Track accumulated speech buffer size to detect memory issues
-        let current_speech_size = self.current_speech.len();
-        if current_speech_size > 1_000_000 {
-            // More than ~62 seconds of accumulated speech at 16kHz
-            warn!("VAD: Accumulated speech buffer is large: {} samples ({:.1}s) - possible memory issue",
-                  current_speech_size, current_speech_size as f64 / 16000.0);
+        // Hard cap: if continuous speech has run past MAX_SPEECH_SAMPLES_16K,
+        // force-emit what we have so downstream sees ≤45s chunks. The silero
+        // session keeps running; when its SpeechEnd eventually arrives we'll
+        // emit only the tail (see forced_emits_this_run handling below).
+        if self.in_speech && self.current_speech.len() >= MAX_SPEECH_SAMPLES_16K {
+            let start_ms = self.speech_start_sample as f64 / 16.0;
+            let end_ms = start_ms + self.current_speech.len() as f64 / 16.0;
+            let segment = SpeechSegment {
+                samples: std::mem::take(&mut self.current_speech),
+                start_timestamp_ms: start_ms,
+                end_timestamp_ms: end_ms,
+                confidence: 0.9,
+            };
+            info!(
+                "VAD: Force-emitting capped segment ({:.1}s) — continuous speech exceeded {}s",
+                (end_ms - start_ms) / 1000.0,
+                MAX_SPEECH_SAMPLES_16K / 16_000
+            );
+            self.speech_segments.push_back(segment);
+            self.speech_start_sample += MAX_SPEECH_SAMPLES_16K;
+            self.forced_emits_this_run += 1;
         }
 
         let transitions = self.session.process(chunk)
@@ -239,6 +266,7 @@ impl ContinuousVadProcessor {
                     // Use 16000 (VAD processing rate) since processed_samples counts 16kHz samples
                     self.speech_start_sample = self.processed_samples + (timestamp_ms * 16000 / 1000);
                     self.current_speech.clear();
+                    self.forced_emits_this_run = 0;
                 }
                 VadTransition::SpeechEnd { start_timestamp_ms, end_timestamp_ms, samples } => {
                     // Only log if we were previously in speech state
@@ -248,23 +276,31 @@ impl ContinuousVadProcessor {
                     }
                     self.in_speech = false;
 
-                    // Use samples from VAD transition if available, otherwise use accumulated samples
-                    let speech_samples = if !samples.is_empty() {
-                        samples
+                    // If we force-emitted slices during this run, the session's
+                    // `samples` cover the *entire* run (already-emitted audio
+                    // included), so use only our accumulated tail instead.
+                    let (speech_samples, seg_start_ms) = if self.forced_emits_this_run > 0 {
+                        (
+                            std::mem::take(&mut self.current_speech),
+                            self.speech_start_sample as f64 / 16.0,
+                        )
+                    } else if !samples.is_empty() {
+                        (samples, start_timestamp_ms as f64)
                     } else {
-                        self.current_speech.clone()
+                        (self.current_speech.clone(), start_timestamp_ms as f64)
                     };
+                    self.forced_emits_this_run = 0;
 
                     if !speech_samples.is_empty() {
                         let segment = SpeechSegment {
                             samples: speech_samples,
-                            start_timestamp_ms: start_timestamp_ms as f64,
+                            start_timestamp_ms: seg_start_ms,
                             end_timestamp_ms: end_timestamp_ms as f64,
                             confidence: 0.9, // VAD confidence
                         };
 
                         info!("VAD: Completed speech segment: {:.1}ms duration, {} samples",
-                              end_timestamp_ms - start_timestamp_ms, segment.samples.len());
+                              end_timestamp_ms as f64 - seg_start_ms, segment.samples.len());
 
                         self.speech_segments.push_back(segment);
                     }

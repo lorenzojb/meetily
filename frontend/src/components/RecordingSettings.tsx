@@ -12,6 +12,7 @@ export interface RecordingPreferences {
   file_format: string;
   preferred_mic_device: string | null;
   preferred_system_device: string | null;
+  noise_reduction: boolean;
 }
 
 interface RecordingSettingsProps {
@@ -24,7 +25,8 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     auto_save: true,
     file_format: 'mp4',
     preferred_mic_device: null,
-    preferred_system_device: null
+    preferred_system_device: null,
+    noise_reduction: false
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -67,6 +69,19 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     };
     loadNotificationPref();
   }, []);
+
+  const handleNoiseReductionToggle = async (enabled: boolean) => {
+    setPreferences(prev => ({ ...prev, noise_reduction: enabled }));
+    try {
+      await invoke('set_noise_reduction', { enabled });
+      toast.success(`Microphone noise reduction ${enabled ? 'enabled' : 'disabled'}`);
+      await Analytics.track('noise_reduction_toggled', { enabled: enabled.toString() });
+    } catch (error) {
+      console.error('Failed to set noise reduction:', error);
+      toast.error('Failed to save preference');
+      setPreferences(prev => ({ ...prev, noise_reduction: !enabled }));
+    }
+  };
 
   const handleAutoSaveToggle = async (enabled: boolean) => {
     const newPreferences = { ...preferences, auto_save: enabled };
@@ -224,6 +239,21 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
         <Switch
           checked={showRecordingNotification}
           onCheckedChange={handleNotificationToggle}
+        />
+      </div>
+
+      {/* Noise Reduction Toggle */}
+      <div className="flex items-center justify-between p-4 border rounded-lg">
+        <div className="flex-1">
+          <div className="font-medium">Noise Reduction</div>
+          <div className="text-sm text-gray-600">
+            Apply RNNoise denoising to mic and system audio before transcription (~10-15 dB). Takes effect immediately, even mid-recording.
+          </div>
+        </div>
+        <Switch
+          checked={preferences.noise_reduction}
+          onCheckedChange={handleNoiseReductionToggle}
+          disabled={saving}
         />
       </div>
 

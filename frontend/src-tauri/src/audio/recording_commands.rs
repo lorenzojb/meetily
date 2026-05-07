@@ -87,6 +87,9 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
         return Err("Recording already in progress".to_string());
     }
 
+    // Fresh meeting → fresh diarization registry/stash and name map.
+    crate::diarization::state::reset(true);
+
     // Validate that transcription models are available before starting recording
     info!("🔍 Validating transcription model availability before starting recording...");
     if let Err(validation_error) = transcription::validate_transcription_model_ready(&app).await {
@@ -272,6 +275,8 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
                     display_time: update.timestamp.clone(), // Use wall-clock timestamp for display
                     confidence: update.confidence,
                     sequence_id: update.sequence_id,
+                    source: update.source.clone(),
+                    speaker_id: update.speaker_id.clone(),
                 };
 
                 // Save to recording manager
@@ -329,6 +334,9 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
     if current_recording_state {
         return Err("Recording already in progress".to_string());
     }
+
+    // Fresh meeting → fresh diarization registry/stash and name map.
+    crate::diarization::state::reset(true);
 
     // Validate that transcription models are available before starting recording
     info!("🔍 Validating transcription model availability before starting recording...");
@@ -440,6 +448,8 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
                     display_time: update.timestamp.clone(), // Use wall-clock timestamp for display
                     confidence: update.confidence,
                     sequence_id: update.sequence_id,
+                    source: update.source.clone(),
+                    speaker_id: update.speaker_id.clone(),
                 };
 
                 // Save to recording manager
@@ -603,6 +613,30 @@ pub async fn stop_recording<R: Runtime>(
     } else {
         info!("ℹ️ No transcription task found to wait for");
     }
+
+    // Step 2.5: Finalize diarization — re-cluster all System segments offline
+    // and overwrite the live (provisional) speaker labels in the saved JSON.
+    let _ = app.emit(
+        "recording-shutdown-progress",
+        serde_json::json!({
+            "stage": "diarization",
+            "message": "Finalizing speaker labels...",
+            "progress": 60
+        }),
+    );
+    let speaker_remap = crate::diarization::state::finalize();
+    if !speaker_remap.is_empty() {
+        if let Some(ref manager) = manager_for_cleanup {
+            manager.apply_speaker_remap(&speaker_remap);
+        }
+        let payload: std::collections::HashMap<String, String> = speaker_remap
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let _ = app.emit("speakers-finalized", &payload);
+        info!("🗣️ speakers-finalized emitted ({} segments remapped)", speaker_remap.len());
+    }
+    crate::diarization::state::reset(false);
 
     // Step 3: Now safely unload Whisper model after ALL chunks are processed
     let _ = app.emit(

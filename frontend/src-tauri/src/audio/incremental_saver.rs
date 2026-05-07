@@ -23,6 +23,9 @@ pub struct IncrementalAudioSaver {
     checkpoints_dir: PathBuf,
     meeting_folder: PathBuf,
     sample_rate: u32,
+    /// Base name for checkpoint files and the final merged output
+    /// (e.g. "audio" → audio_chunk_NNN.mp4 → audio.mp4).
+    output_name: String,
 }
 
 impl IncrementalAudioSaver {
@@ -32,6 +35,10 @@ impl IncrementalAudioSaver {
     /// * `meeting_folder` - Path to the meeting folder (contains .checkpoints/)
     /// * `sample_rate` - Sample rate of audio (typically 48000)
     pub fn new(meeting_folder: PathBuf, sample_rate: u32) -> Result<Self> {
+        Self::new_named(meeting_folder, sample_rate, "audio")
+    }
+
+    pub fn new_named(meeting_folder: PathBuf, sample_rate: u32, output_name: &str) -> Result<Self> {
         let checkpoints_dir = meeting_folder.join(".checkpoints");
 
         // Verify checkpoints directory exists
@@ -46,6 +53,7 @@ impl IncrementalAudioSaver {
             checkpoints_dir,
             meeting_folder,
             sample_rate,
+            output_name: output_name.to_string(),
         })
     }
 
@@ -90,7 +98,7 @@ impl IncrementalAudioSaver {
 
         // Generate checkpoint filename
         let checkpoint_path = self.checkpoints_dir
-            .join(format!("audio_chunk_{:03}.mp4", self.checkpoint_count));
+            .join(format!("{}_chunk_{:03}.mp4", self.output_name, self.checkpoint_count));
 
         // Encode and save checkpoint
         encode_single_audio(
@@ -129,15 +137,20 @@ impl IncrementalAudioSaver {
         }
 
         // Merge all checkpoints using FFmpeg concat
-        let final_audio_path = self.meeting_folder.join("audio.mp4");
+        let final_audio_path = self.meeting_folder.join(format!("{}.mp4", self.output_name));
         self.merge_checkpoints(&final_audio_path).await?;
 
-        // Clean up checkpoints directory
-        info!("Cleaning up {} checkpoint files", self.checkpoint_count);
-        if let Err(e) = std::fs::remove_dir_all(&self.checkpoints_dir) {
-            warn!("Failed to clean up checkpoints directory: {}", e);
-            // Non-fatal - user can manually delete
+        // Clean up only this stream's checkpoint files (other streams may still
+        // need to finalize from the same .checkpoints directory).
+        info!("Cleaning up {} checkpoint files for '{}'", self.checkpoint_count, self.output_name);
+        for i in 0..self.checkpoint_count {
+            let p = self.checkpoints_dir.join(format!("{}_chunk_{:03}.mp4", self.output_name, i));
+            if let Err(e) = std::fs::remove_file(&p) {
+                warn!("Failed to remove checkpoint {}: {}", p.display(), e);
+            }
         }
+        // Remove the directory only if it's now empty.
+        let _ = std::fs::remove_dir(&self.checkpoints_dir);
 
         info!("Finalized recording: {}", final_audio_path.display());
 
@@ -149,13 +162,13 @@ impl IncrementalAudioSaver {
     async fn merge_checkpoints(&self, output: &PathBuf) -> Result<()> {
         info!("Merging {} checkpoints into final audio file...", self.checkpoint_count);
 
-        // Create concat list file for FFmpeg
-        let list_file = self.checkpoints_dir.join("concat_list.txt");
+        // Create concat list file for FFmpeg (per-stream so parallel finalize is safe)
+        let list_file = self.checkpoints_dir.join(format!("{}_concat_list.txt", self.output_name));
         let mut list_content = String::new();
 
         for i in 0..self.checkpoint_count {
             let checkpoint_path = self.checkpoints_dir
-                .join(format!("audio_chunk_{:03}.mp4", i));
+                .join(format!("{}_chunk_{:03}.mp4", self.output_name, i));
 
             // Verify checkpoint exists
             if !checkpoint_path.exists() {

@@ -49,6 +49,7 @@ pub mod anthropic;
 pub mod groq;
 pub mod openrouter;
 pub mod parakeet_engine;
+pub mod diarization;
 pub mod state;
 pub mod summary;
 pub mod tray;
@@ -439,6 +440,14 @@ pub fn run() {
             // Set models directory to use app_data_dir (unified storage location)
             whisper_engine::commands::set_models_directory(&_app.handle());
 
+            // Initialize speaker diarization (downloads model on first run, ~23 MB).
+            let app_for_diar = _app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = diarization::state::init(&app_for_diar) {
+                    log::warn!("Diarization init failed (speaker labels disabled): {}", e);
+                }
+            });
+
             // Initialize Whisper engine on startup
             tauri::async_runtime::spawn(async {
                 if let Err(e) = whisper_engine::commands::whisper_init().await {
@@ -499,6 +508,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_recording,
             stop_recording,
+            diarization::commands::diarization_init,
+            diarization::commands::diarization_is_ready,
+            diarization::commands::diarization_get_names,
+            diarization::commands::diarization_rename_speaker,
             is_recording,
             get_transcription_status,
             read_audio_file,
@@ -651,6 +664,8 @@ pub fn run() {
             openrouter::get_openrouter_models,
             audio::recording_preferences::get_recording_preferences,
             audio::recording_preferences::set_recording_preferences,
+            audio::recording_preferences::set_noise_reduction,
+            audio::recording_preferences::get_noise_reduction,
             audio::recording_preferences::get_default_recordings_folder_path,
             audio::recording_preferences::open_recordings_folder,
             audio::recording_preferences::select_recording_folder,

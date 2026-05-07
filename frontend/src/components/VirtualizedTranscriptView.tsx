@@ -10,9 +10,27 @@ import { RecordingStatusBar } from "./RecordingStatusBar";
 import { motion, AnimatePresence } from "framer-motion";
 import { TranscriptSegmentData } from "@/types";
 
+const SPEAKER_COLORS = [
+    'bg-emerald-50 text-emerald-700',
+    'bg-amber-50 text-amber-700',
+    'bg-rose-50 text-rose-700',
+    'bg-sky-50 text-sky-700',
+    'bg-violet-50 text-violet-700',
+    'bg-lime-50 text-lime-700',
+];
+function speakerColor(id: string): string {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+    return SPEAKER_COLORS[h % SPEAKER_COLORS.length];
+}
+
 export interface VirtualizedTranscriptViewProps {
     /** Transcript segments to display */
     segments: TranscriptSegmentData[];
+    /** User-assigned display names for speaker ids */
+    speakerNames?: Record<string, string>;
+    /** Called when the user renames a speaker via the badge */
+    onRenameSpeaker?: (speakerId: string, displayName: string) => void;
     /** Whether recording is in progress */
     isRecording?: boolean;
     /** Whether recording is paused */
@@ -69,6 +87,10 @@ const TranscriptSegment = memo(function TranscriptSegment({
     timestamp,
     text,
     confidence,
+    source,
+    speakerId,
+    speakerLabel,
+    onRenameSpeaker,
     isStreaming,
     showConfidence,
 }: {
@@ -76,10 +98,16 @@ const TranscriptSegment = memo(function TranscriptSegment({
     timestamp: number;
     text: string;
     confidence?: number;
+    source?: string;
+    speakerId?: string;
+    speakerLabel?: string;
+    onRenameSpeaker?: (speakerId: string, displayName: string) => void;
     isStreaming: boolean;
     showConfidence: boolean;
 }) {
     const displayText = cleanStopWords(text) || (text.trim() === '' ? '[Silence]' : text);
+    const isMic = source === 'Mic';
+    const textColor = isMic ? 'text-blue-800' : 'text-gray-800';
 
     return (
         <div id={`segment-${id}`} className="mb-3">
@@ -96,13 +124,38 @@ const TranscriptSegment = memo(function TranscriptSegment({
                         )}
                     </TooltipContent>
                 </Tooltip>
+                {isMic ? (
+                    <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded mt-1 flex-shrink-0 min-w-[56px] text-center bg-blue-50 text-blue-700">
+                        You
+                    </span>
+                ) : speakerId ? (
+                    <button
+                        type="button"
+                        title="Click to rename speaker"
+                        onClick={() => {
+                            if (!onRenameSpeaker) return;
+                            const next = window.prompt(
+                                `Name for ${speakerLabel ?? speakerId}`,
+                                speakerLabel ?? '',
+                            );
+                            if (next && next.trim()) onRenameSpeaker(speakerId, next.trim());
+                        }}
+                        className={`text-[10px] tracking-wide px-1.5 py-0.5 rounded mt-1 flex-shrink-0 min-w-[56px] max-w-[120px] truncate text-center hover:ring-1 hover:ring-gray-300 cursor-pointer ${speakerColor(speakerId)}`}
+                    >
+                        {speakerLabel ?? speakerId}
+                    </button>
+                ) : source ? (
+                    <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded mt-1 flex-shrink-0 min-w-[56px] text-center bg-gray-100 text-gray-600">
+                        {source}
+                    </span>
+                ) : null}
                 <div className="flex-1">
                     {isStreaming ? (
                         <div className="bg-gray-100 border border-gray-200 rounded-lg px-3 py-2">
-                            <p className="text-base text-gray-800 leading-relaxed">{displayText}</p>
+                            <p className={`text-base ${textColor} leading-relaxed`}>{displayText}</p>
                         </div>
                     ) : (
-                        <p className="text-base text-gray-800 leading-relaxed">{displayText}</p>
+                        <p className={`text-base ${textColor} leading-relaxed`}>{displayText}</p>
                     )}
                 </div>
             </div>
@@ -124,6 +177,8 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
     totalCount = 0,
     loadedCount = 0,
     onLoadMore,
+    speakerNames = {},
+    onRenameSpeaker,
 }) => {
     // Create scroll ref first - shared between virtualizer and auto-scroll hook
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -294,6 +349,10 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         timestamp={segment.timestamp}
                                         text={getDisplayText(segment)}
                                         confidence={segment.confidence}
+                                        source={segment.source}
+                                        speakerId={segment.speakerId}
+                                        speakerLabel={segment.speakerId ? speakerNames[segment.speakerId] : undefined}
+                                        onRenameSpeaker={onRenameSpeaker}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                     />
@@ -350,6 +409,10 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         timestamp={segment.timestamp}
                                         text={getDisplayText(segment)}
                                         confidence={segment.confidence}
+                                        source={segment.source}
+                                        speakerId={segment.speakerId}
+                                        speakerLabel={segment.speakerId ? speakerNames[segment.speakerId] : undefined}
+                                        onRenameSpeaker={onRenameSpeaker}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                     />

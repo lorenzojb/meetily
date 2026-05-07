@@ -7,6 +7,8 @@ import { useRecordingState } from './RecordingStateContext';
 import { transcriptService } from '@/services/transcriptService';
 import { recordingService } from '@/services/recordingService';
 import { indexedDBService } from '@/services/indexedDBService';
+import { listen } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 
 interface TranscriptContextType {
   transcripts: Transcript[];
@@ -20,6 +22,8 @@ interface TranscriptContextType {
   clearTranscripts: () => void;
   currentMeetingId: string | null;
   markMeetingAsSaved: () => Promise<void>;
+  speakerNames: Record<string, string>;
+  renameSpeaker: (speakerId: string, displayName: string) => Promise<void>;
 }
 
 const TranscriptContext = createContext<TranscriptContextType | undefined>(undefined);
@@ -28,6 +32,45 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
   const [transcripts, setTranscripts] = useState<Transcript[]>([]);
   const [meetingTitle, setMeetingTitle] = useState('+ New Call');
   const [currentMeetingId, setCurrentMeetingId] = useState<string | null>(null);
+  const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({});
+
+  // Diarization: re-cluster results arrive after stop_recording; user renames
+  // arrive any time. Both update local state so badges re-render.
+  useEffect(() => {
+    let unFinal: (() => void) | undefined;
+    let unRename: (() => void) | undefined;
+    (async () => {
+      unFinal = await listen<Record<string, string>>('speakers-finalized', (e) => {
+        const remap = e.payload; // sequence_id (string) -> speaker label
+        setTranscripts((prev) =>
+          prev.map((t) =>
+            t.sequence_id != null && remap[String(t.sequence_id)]
+              ? { ...t, speaker_id: remap[String(t.sequence_id)] }
+              : t,
+          ),
+        );
+      });
+      unRename = await listen<{ speakerId: string; displayName: string }>(
+        'speaker-renamed',
+        (e) => {
+          setSpeakerNames((prev) => ({ ...prev, [e.payload.speakerId]: e.payload.displayName }));
+        },
+      );
+    })();
+    return () => {
+      unFinal?.();
+      unRename?.();
+    };
+  }, []);
+
+  const renameSpeaker = useCallback(async (speakerId: string, displayName: string) => {
+    setSpeakerNames((prev) => ({ ...prev, [speakerId]: displayName }));
+    try {
+      await invoke('diarization_rename_speaker', { speakerId, displayName });
+    } catch (e) {
+      console.error('rename_speaker failed', e);
+    }
+  }, []);
 
   // Recording state context - provides backend-synced state
   const recordingState = useRecordingState();
@@ -307,6 +350,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
             id: `${Date.now()}-${transcriptCounter++}`,
             text: update.text,
             timestamp: update.timestamp,
+            source: update.source,
             sequence_id: update.sequence_id,
             chunk_start_time: update.chunk_start_time,
             is_partial: update.is_partial,
@@ -315,6 +359,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
             audio_start_time: update.audio_start_time,
             audio_end_time: update.audio_end_time,
             duration: update.duration,
+            speaker_id: update.speaker_id,
           };
 
           // Add to buffer
@@ -417,6 +462,7 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
       id: update.sequence_id ? update.sequence_id.toString() : Date.now().toString(),
       text: update.text,
       timestamp: update.timestamp,
+      source: update.source,
       sequence_id: update.sequence_id || 0,
       chunk_start_time: update.chunk_start_time,
       is_partial: update.is_partial,
@@ -521,6 +567,8 @@ export function TranscriptProvider({ children }: { children: ReactNode }) {
     clearTranscripts,
     currentMeetingId,
     markMeetingAsSaved,
+    speakerNames,
+    renameSpeaker,
   };
 
   return (
